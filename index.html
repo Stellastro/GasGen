@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#161d21">
+  <meta name="description" content="사진 위에 여러 방출점을 놓고 연기 효과를 미리 봅니다.">
+  <title>가스 효과 생성기</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main id="app" class="workspace">
+    <section class="stage" aria-label="연기 미리보기">
+      <div id="viewport" class="viewport">
+        <div id="scene" class="scene">
+          <img id="background" alt="" class="art" hidden draggable="false">
+          <canvas id="smoke" class="smoke" aria-label="연기 효과"></canvas>
+          <img id="subject" alt="" class="art" hidden draggable="false">
+          <div id="tint" class="tint" aria-hidden="true"></div>
+        </div>
+        <div id="markers" class="markers" aria-hidden="true"></div>
+        <div class="compact">
+          <button id="compact-emit" class="primary">방출</button>
+          <button id="expand" aria-controls="settings" aria-expanded="false">설정 펼치기</button>
+        </div>
+      </div>
+      <div class="stage-bar">
+        <span id="aim-guide">미리보기를 터치해 방향을 지정하세요.</span>
+        <span id="renderer-status" class="renderer" role="status"></span>
+      </div>
+    </section>
+    <section id="settings" class="settings" aria-label="효과 설정">
+      <header class="toolbar">
+        <h1>가스 효과 생성기</h1>
+        <div class="actions">
+          <button id="emit" class="primary">방출</button>
+          <button id="clear">초기화</button>
+          <button id="fold" aria-controls="settings" aria-expanded="true">접기</button>
+        </div>
+      </header>
+      <div id="tabs" class="tabs" role="tablist" aria-label="설정 탭">
+        <button type="button" role="tab" id="tab-basic" aria-controls="basic" aria-selected="true">기본</button>
+        <button type="button" role="tab" id="tab-advanced" aria-controls="advanced" aria-selected="false" tabindex="-1">고급</button>
+        <button type="button" role="tab" id="tab-points" aria-controls="points" aria-selected="false" tabindex="-1">방출점</button>
+        <button type="button" role="tab" id="tab-images" aria-controls="images" aria-selected="false" tabindex="-1">이미지·색상</button>
+        <button type="button" role="tab" id="tab-audio" aria-controls="audio" aria-selected="false" tabindex="-1">효과음</button>
+      </div>
+      <section id="basic" class="tab-panel" role="tabpanel" aria-labelledby="tab-basic">
+        <div id="basic-sliders" class="sliders"></div>
+      </section>
+      <section id="advanced" class="tab-panel" role="tabpanel" aria-labelledby="tab-advanced" hidden>
+        <label class="check-row"><input id="tint-enabled" type="checkbox" checked> 화면 틴트</label>
+        <div id="advanced-sliders" class="sliders"></div>
+      </section>
+      <section id="points" class="tab-panel" role="tabpanel" aria-labelledby="tab-points" hidden>
+        <button id="add-point" class="secondary" aria-pressed="false">방출점 추가</button>
+        <p id="point-guide" class="subtle" role="status">추가를 누르고 미리보기에서 위치를 터치하세요.</p>
+        <div id="point-list" class="point-list" role="group" aria-label="방출점 선택"></div>
+        <div id="point-editor" class="point-editor">
+          <div class="section-head">
+            <h2 id="point-name">방출점 1</h2>
+            <label class="color-control">색상 <input id="point-color" type="color" value="#948715"></label>
+          </div>
+          <div id="mode-picker" class="segments" role="group" aria-label="방출 방식">
+            <button data-mode="follow" aria-pressed="true">터치 팔로우</button>
+            <button data-mode="drag" aria-pressed="false">드래그</button>
+            <button data-mode="radial" aria-pressed="false">방사</button>
+          </div>
+          <p id="mode-guide" class="subtle"></p>
+          <div id="angle-row" class="slider" hidden>
+            <label for="point-angle">각도 <output id="angle-value" for="point-angle">0°</output></label>
+            <input id="point-angle" type="range" min="0" max="359" step="1" value="0">
+          </div>
+          <div class="row">
+            <button id="move-point" aria-pressed="false">위치 옮기기</button>
+            <button id="delete-point" class="danger">삭제</button>
+          </div>
+        </div>
+      </section>
+      <section id="images" class="tab-panel" role="tabpanel" aria-labelledby="tab-images" hidden>
+        <div id="image-controls" class="media-controls"></div>
+        <p id="image-note" class="subtle" role="status"></p>
+        <div class="section-head color-head">
+          <h2 id="rgb-title">선택한 방출점 색상</h2>
+          <button id="reset-color">색상 초기화</button>
+        </div>
+        <div id="rgb-sliders" class="sliders"></div>
+      </section>
+      <section id="audio" class="tab-panel" role="tabpanel" aria-labelledby="tab-audio" hidden>
+        <div class="import-controls">
+          <button id="open-folder" class="secondary">효과음 폴더 열기</button>
+          <button id="open-zip">ZIP 열기</button>
+          <button id="open-files">파일 선택</button>
+          <input id="directory-input" type="file" webkitdirectory multiple hidden>
+          <input id="zip-input" type="file" accept=".zip,application/zip" hidden>
+          <input id="audio-input" type="file" accept=".wav,.mp3,audio/*" multiple hidden>
+        </div>
+        <p id="audio-status" class="subtle" role="status">효과음 폴더를 선택하세요.</p>
+        <progress id="audio-progress" aria-label="효과음 분석 진행률" hidden></progress>
+        <div class="toggles">
+          <label class="check-row"><input id="sound-enabled" type="checkbox" checked> 효과음</label>
+          <label class="check-row"><input id="shake-enabled" type="checkbox"> 화면 흔들림</label>
+        </div>
+        <div id="audio-filters" class="segments filters" role="group" aria-label="효과음 파일명 필터">
+          <button data-filter="" aria-pressed="true">전체</button>
+          <button data-filter="s" aria-pressed="false">S</button>
+          <button data-filter="m" aria-pressed="false">M</button>
+          <button data-filter="l" aria-pressed="false">L</button>
+          <button data-filter="h" aria-pressed="false">H</button>
+        </div>
+        <div id="audio-sliders" class="sliders"></div>
+      </section>
+    </section>
+  </main>
+  <dialog id="image-dialog" aria-labelledby="image-title">
+    <div class="dialog-body">
+      <h2 id="image-title"></h2>
+      <div class="image-check"><img id="image-preview" alt="선택한 이미지 미리보기"></div>
+      <p id="image-filename" class="subtle"></p>
+      <div class="row">
+        <button id="image-cancel">취소</button>
+        <button id="image-reselect">다시 선택</button>
+        <button id="image-apply" class="primary">적용</button>
+      </div>
+    </div>
+  </dialog>
+  <noscript>연기 효과를 사용하려면 JavaScript를 켜 주세요.</noscript>
+</body>
+</html>
