@@ -32,16 +32,16 @@ export class Particles {
     this.live.length = next;
   }
 
-  spawn(point, settings) {
+  spawn(point, settings, origin) {
     const p = this.free.pop() || {};
-    const center = point.mode === "drag" ? (point.angle - 90) * Math.PI / 180 : point.aim;
-    const angle = point.mode === "radial"
+    const center = origin.mode === "drag" ? (origin.angle - 90) * Math.PI / 180 : origin.aim;
+    const angle = origin.mode === "radial"
       ? random(0, TAU)
       : center + random(-settings.spreadRadians / 2, settings.spreadRadians / 2);
     const speed = settings.speed * random(1 - settings.speedVar, 1 + settings.speedVar);
     p.point = point;
-    p.x = point.x;
-    p.y = point.y;
+    p.x = origin.x;
+    p.y = origin.y;
     p.vx = Math.cos(angle) * speed;
     p.vy = Math.sin(angle) * speed;
     p.life = settings.life * random(1 - settings.lifeVar, 1 + settings.lifeVar) * SIM_FPS;
@@ -55,15 +55,8 @@ export class Particles {
     this.live.push(p);
   }
 
-  step(points, settings, emitting) {
-    if (emitting && points.length) {
-      // Round-robin leaves room for every source when the shared particle budget fills.
-      const count = Math.min(LIMIT - this.live.length, Math.floor(settings.count) * points.length);
-      for (let i = 0; i < count; i++) {
-        this.spawn(points[this.turn % points.length], settings);
-        this.turn++;
-      }
-    }
+  step(jobs) {
+    if (jobs.length) this.spawnJobs(jobs);
     this.compact(p => {
       if (p.randomness > 0) {
         const jitter = .05 * p.randomness;
@@ -78,6 +71,33 @@ export class Particles {
       p.life--;
       return p.life > 0 && p.x >= -40 && p.x <= WIDTH + 40 && p.y >= -40 && p.y <= HEIGHT + 40;
     });
+  }
+
+  spawnJobs(jobs) {
+    // Keep the existing particle cap, but guarantee a first particle for new bursts.
+    const fresh = jobs.filter(job => job.first);
+    const needed = Math.min(LIMIT, fresh.length);
+    const discard = needed + this.live.length - LIMIT;
+    if (discard > 0) this.free.push(...this.live.splice(0, discard));
+    for (let i = 0; i < needed; i++) this.spawn(fresh[i].point, fresh[i].settings, fresh[i].origin);
+
+    const start = this.turn % jobs.length;
+    let room = LIMIT - this.live.length;
+    for (let round = 0; room > 0 && round < 40; round++) {
+      let spawned = false;
+      for (let offset = 0; room > 0 && offset < jobs.length; offset++) {
+        const i = (start + offset) % jobs.length;
+        const job = jobs[i];
+        const count = Math.floor(job.settings.count) - Number(job.first);
+        if (count <= round) continue;
+        this.spawn(job.point, job.settings, job.origin);
+        room--;
+        spawned = true;
+        this.turn = i + 1;
+      }
+      if (!spawned) break;
+    }
+    for (const job of fresh) job.first = false;
   }
 
   pack(opacity) {

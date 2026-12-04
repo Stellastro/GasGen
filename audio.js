@@ -26,7 +26,7 @@ export class Effects {
     this.report = report;
     this.tracks = [];
     this.ready = null;
-    this.playing = null;
+    this.voices = new Set();
     this.importId = 0;
     this.analyzeId = 0;
     this.pending = new Map();
@@ -147,11 +147,16 @@ export class Effects {
     URL.revokeObjectURL(item.url);
   }
 
+  get playing() {
+    let latest = null;
+    for (const item of this.voices) latest = item;
+    return latest;
+  }
+
   stop() {
-    if (!this.playing) return;
-    const playing = this.playing;
-    this.playing = null;
-    this.release(playing);
+    if (!this.voices.size) return;
+    for (const item of this.voices) this.release(item);
+    this.voices.clear();
     this.report({});
   }
 
@@ -172,28 +177,27 @@ export class Effects {
   }
 
   play(settings) {
-    this.stop();
-    if (!settings.sound) return 0;
+    if (!settings.sound) return null;
     this.prime(settings);
-    if (!this.ready) return 0;
+    if (!this.ready) return null;
     const item = this.ready;
     this.ready = this.readyKey = null;
-    this.playing = item;
+    this.voices.add(item);
     const finish = failed => {
-      if (this.playing !== item) return;
-      this.stop();
-      if (failed) this.report({error: "효과음을 재생하지 못했습니다."});
+      if (!this.voices.delete(item)) return;
+      this.release(item);
+      this.report(failed ? {error: "효과음을 재생하지 못했습니다."} : {});
     };
     item.element.onended = () => finish(false);
     item.element.onerror = () => finish(true);
     item.element.play().catch(() => finish(true));
     this.report({});
-    return item.track.duration;
+    return item;
   }
 
-  levels() {
-    if (!this.playing) return SILENT;
-    const {element, track} = this.playing;
+  levels(item) {
+    if (!item || !this.voices.has(item)) return SILENT;
+    const {element, track} = item;
     const i = Math.floor(element.currentTime * 50) * 3;
     if (!track.profile || i + 2 >= track.profile.length) return SILENT;
     this.level[0] = track.profile[i];

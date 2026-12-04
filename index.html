@@ -6,24 +6,32 @@
   <meta name="theme-color" content="#161d21">
   <meta name="description" content="사진 위에 여러 방출점을 놓고 연기 효과를 미리 봅니다.">
   <title>가스 효과 생성기</title>
-  <link rel="stylesheet" href="./style.css">
-  <script type="module" src="./app.js"></script>
+  <link rel="stylesheet" href="./style.css?v=2">
+  <script type="module" src="./app.js?v=2"></script>
 </head>
 <body>
   <main id="app" class="workspace">
     <section class="stage" aria-label="연기 미리보기">
       <div id="viewport" class="viewport">
-        <div id="scene" class="scene">
-          <img id="background" alt="" class="art" hidden draggable="false">
-          <canvas id="smoke" class="smoke" aria-label="연기 효과"></canvas>
-          <img id="subject" alt="" class="art" hidden draggable="false">
-          <div id="tint" class="tint" aria-hidden="true"></div>
+        <div id="scene-box" class="scene-box">
+          <div id="scene" class="scene">
+            <img id="background" alt="" class="art" hidden draggable="false">
+            <canvas id="smoke" class="smoke" aria-label="연기 효과"></canvas>
+            <img id="subject" alt="" class="art" hidden draggable="false">
+            <div id="tint" class="tint" aria-hidden="true"></div>
+            <div id="markers" class="markers" aria-hidden="true"></div>
+          </div>
         </div>
-        <div id="markers" class="markers" aria-hidden="true"></div>
-        <div class="compact">
-          <button id="compact-emit" class="primary">방출</button>
-          <button id="expand" aria-controls="settings" aria-expanded="false">설정 펼치기</button>
+      </div>
+      <div class="compact">
+        <div class="compact-emission">
+          <div class="actions">
+            <button id="compact-emit" class="primary">일괄 방출</button>
+            <button class="emitter-toggle" aria-controls="compact-emitter-list" aria-expanded="false">개별 펼치기</button>
+          </div>
+          <div id="compact-emitter-list" class="emitter-buttons" role="group" aria-label="방출점별 방출" hidden></div>
         </div>
+        <button id="expand" aria-controls="settings" aria-expanded="false">설정 펼치기</button>
       </div>
       <div class="stage-bar">
         <span id="aim-guide">미리보기를 터치해 방향을 지정하세요.</span>
@@ -34,11 +42,13 @@
       <header class="toolbar">
         <h1>가스 효과 생성기</h1>
         <div class="actions">
-          <button id="emit" class="primary">방출</button>
+          <button id="emit" class="primary">일괄 방출</button>
+          <button class="emitter-toggle" aria-controls="emitter-list" aria-expanded="false">개별 펼치기</button>
           <button id="clear">초기화</button>
           <button id="fold" aria-controls="settings" aria-expanded="true">접기</button>
         </div>
       </header>
+      <div id="emitter-list" class="emitter-buttons" role="group" aria-label="방출점별 방출" hidden></div>
       <div id="tabs" class="tabs" role="tablist" aria-label="설정 탭">
         <button type="button" role="tab" id="tab-basic" aria-controls="basic" aria-selected="true">기본</button>
         <button type="button" role="tab" id="tab-advanced" aria-controls="advanced" aria-selected="false" tabindex="-1">고급</button>
@@ -55,12 +65,15 @@
       </section>
       <section id="points" class="tab-panel" role="tabpanel" aria-labelledby="tab-points" hidden>
         <button id="add-point" class="secondary" aria-pressed="false">방출점 추가</button>
-        <p id="point-guide" class="subtle" role="status">추가를 누르고 미리보기에서 위치를 터치하세요.</p>
+        <p id="point-guide" class="subtle" role="status">미리보기를 터치하면 선택한 방출점이 이동합니다.</p>
         <div id="point-list" class="point-list" role="group" aria-label="방출점 선택"></div>
         <div id="point-editor" class="point-editor">
           <div class="section-head">
             <h2 id="point-name">방출점 1</h2>
-            <label class="color-control">색상 <input id="point-color" type="color" value="#948715"></label>
+            <div class="color-actions">
+              <button id="previous-color" class="restore-color" disabled>이전 색</button>
+              <label class="color-control">색상 <input id="point-color" type="color" value="#948715"></label>
+            </div>
           </div>
           <div id="mode-picker" class="segments" role="group" aria-label="방출 방식">
             <button data-mode="follow" aria-pressed="true">터치 팔로우</button>
@@ -72,10 +85,7 @@
             <label for="point-angle">각도 <output id="angle-value" for="point-angle">0°</output></label>
             <input id="point-angle" type="range" min="0" max="359" step="1" value="0">
           </div>
-          <div class="row">
-            <button id="move-point" aria-pressed="false">위치 옮기기</button>
-            <button id="delete-point" class="danger">삭제</button>
-          </div>
+          <button id="delete-point" class="danger">삭제</button>
         </div>
       </section>
       <section id="images" class="tab-panel" role="tabpanel" aria-labelledby="tab-images" hidden>
@@ -83,7 +93,10 @@
         <p id="image-note" class="subtle" role="status"></p>
         <div class="section-head color-head">
           <h2 id="rgb-title">선택한 방출점 색상</h2>
-          <button id="reset-color">색상 초기화</button>
+          <div class="color-actions">
+            <button id="previous-rgb" class="restore-color" disabled>이전 색</button>
+            <button id="reset-color">색상 초기화</button>
+          </div>
         </div>
         <div id="rgb-sliders" class="sliders"></div>
       </section>

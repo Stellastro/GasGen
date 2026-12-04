@@ -1,5 +1,5 @@
-import {createRenderer, fallbackSprite, prepareSprite, Particles, WIDTH, HEIGHT, SIM_FPS} from "./particles.js";
-import {Effects} from "./audio.js";
+import {createRenderer, fallbackSprite, prepareSprite, Particles, WIDTH, HEIGHT, SIM_FPS} from "./particles.js?v=2";
+import {Effects} from "./audio.js?v=2";
 import {effectFile, folderEntries, zipEntries} from "./zip.js";
 
 const $ = id => document.getElementById(id);
@@ -67,6 +67,10 @@ function buildSlider(group, [key, text, initial, min, max, step]) {
   $(group + "-sliders").append(box);
   inputValues.set(key, {input, update});
   if (group !== "rgb") settings[key] = initial;
+  if (group === "rgb") {
+    input.addEventListener("change", endColorEdit);
+    input.addEventListener("blur", endColorEdit);
+  }
   input.addEventListener("input", () => {
     const value = Number(input.value);
     update(value, false);
@@ -74,7 +78,7 @@ function buildSlider(group, [key, text, initial, min, max, step]) {
       const color = selected?.color.slice();
       if (!color) return;
       color[Number(key.at(-1))] = value;
-      changeColor(color);
+      changeColor(color, input);
       return;
     }
     settings[key] = value;
@@ -87,6 +91,7 @@ for (const [group, sliders] of Object.entries(controls)) for (const config of sl
 const viewport = $("viewport");
 const app = $("app");
 const scene = $("scene");
+const sceneBox = $("scene-box");
 const markers = $("markers");
 const tint = $("tint");
 const smoke = new Particles();
@@ -97,13 +102,15 @@ let defaultSpriteLoading = true;
 let frameId = null;
 let stepAt = null;
 let carry = 0;
-let burstUntil = 0;
+const bursts = [];
+const emissionJobs = [];
 let tintAlpha = 0;
 let previousTintColor = "";
 let previousTintAlpha = -1;
 let previousShift = "";
 let folded = false;
-let stageBounds = null;
+let sceneWidth = 0;
+let sceneHeight = 0;
 
 const points = [];
 const pointViews = new Map();
@@ -111,6 +118,9 @@ let selected = null;
 let nextPoint = 1;
 let placement = null;
 let gesture = null;
+let currentTab = "basic";
+let individualOpen = false;
+let colorEdit = null;
 
 function renderStatus(status) {
   $("renderer-status").textContent = status;
@@ -118,28 +128,54 @@ function renderStatus(status) {
 }
 
 renderer = createRenderer($("smoke"), sprite, renderStatus);
-const defaultImage = new Image();
-defaultImage.src = new URL("./smoke.png", import.meta.url).href;
-defaultImage.decode().then(() => {
-  defaultSprite = prepareSprite(defaultImage);
-  if (defaultSpriteLoading) {
-    sprite = defaultSprite;
-    renderer.setSprite(sprite);
-    queueFrame();
+async function loadDefaultSprite() {
+  for (const path of ["./smoke.png", "./assets/smoke.png"]) {
+    const image = new Image();
+    image.src = new URL(path, import.meta.url).href;
+    try {
+      await image.decode();
+    } catch {
+      continue;
+    }
+    defaultSprite = prepareSprite(image);
+    if (defaultSpriteLoading) {
+      sprite = defaultSprite;
+      renderer.setSprite(sprite);
+      queueFrame();
+    }
+    return;
   }
-}).catch(() => {});
+}
+loadDefaultSprite();
 
-new ResizeObserver(() => {
-  stageBounds = viewport.getBoundingClientRect();
-  renderer.resize(stageBounds.width, stageBounds.height);
+function fitScene() {
+  const {width, height} = viewport.getBoundingClientRect();
+  if (width <= 0 || height <= 0) return;
+  // The photos, smoke and markers are all laid out inside this same fitted rectangle.
+  const photo = appliedImages.get("background") || appliedImages.get("subject");
+  let w = width, h = height;
+  if (photo) {
+    const scale = Math.min(width / photo.width, height / photo.height);
+    w = photo.width * scale;
+    h = photo.height * scale;
+  }
+  sceneBox.style.left = (width - w) / 2 + "px";
+  sceneBox.style.top = (height - h) / 2 + "px";
+  sceneBox.style.width = w + "px";
+  sceneBox.style.height = h + "px";
+  sceneWidth = w;
+  sceneHeight = h;
+  renderer.resize(w, h);
   for (const point of points) updateMarker(point);
   queueFrame();
-}).observe(viewport);
+}
+
+new ResizeObserver(fitScene).observe(viewport);
 
 function makePoint(x, y) {
   const id = nextPoint++;
   const color = palette[(id - 1) % palette.length].slice();
-  const point = {id, x, y, mode: "follow", angle: 0, aim: -Math.PI / 2, color};
+  const point = {id, x, y, mode: "follow", angle: 0, aim: -Math.PI / 2, color, previousColor: null};
   points.push(point);
   selected = point;
   rebuildPoints();
@@ -147,8 +183,8 @@ function makePoint(x, y) {
 }
 
 const modeHints = {
-  follow: "미리보기에서 터치한 방향을 따라 조준합니다.",
-  drag: "미리보기를 끌어 위치와 방향을 잡거나 각도를 직접 조절합니다.",
+  follow: "빈 곳을 끌면 조준합니다. 설정창을 접으면 터치로도 조준할 수 있습니다.",
+  drag: "빈 곳을 끌어 방향을 잡거나 각도를 직접 조절합니다.",
   radial: "방출점을 중심으로 모든 방향에 연기를 방출합니다.",
 };
 
@@ -160,15 +196,16 @@ function updateMarker(point) {
   const direction = point.mode === "drag" ? point.angle - 90 : point.aim * 180 / Math.PI;
   // Angle conversion accounts for the aspect of the displayed simulation.
   let visual = direction;
-  if (stageBounds) {
+  if (sceneWidth && sceneHeight) {
     const rad = direction * Math.PI / 180;
-    visual = Math.atan2(Math.sin(rad) * stageBounds.height / HEIGHT,
-      Math.cos(rad) * stageBounds.width / WIDTH) * 180 / Math.PI;
+    visual = Math.atan2(Math.sin(rad) * sceneHeight / HEIGHT,
+      Math.cos(rad) * sceneWidth / WIDTH) * 180 / Math.PI;
   }
   view.marker.style.setProperty("--direction", visual + "deg");
   view.marker.classList.toggle("selected", point === selected);
   view.marker.style.setProperty("--point-color", rgb(point.color));
   view.chip.style.setProperty("--point-color", rgb(point.color));
+  for (const control of view.emissionButtons) control.style.setProperty("--point-color", rgb(point.color));
   view.arrow.hidden = point.mode === "radial";
   view.chip.setAttribute("aria-pressed", String(point === selected));
 }
@@ -176,6 +213,8 @@ function updateMarker(point) {
 function rebuildPoints() {
   markers.replaceChildren();
   $("point-list").replaceChildren();
+  const emitLists = [$("emitter-list"), $("compact-emitter-list")];
+  for (const list of emitLists) list.replaceChildren();
   pointViews.clear();
   for (const point of points) {
     const name = "방출점 " + point.id;
@@ -188,15 +227,27 @@ function rebuildPoints() {
     $("point-list").append(chip);
     const marker = div("marker");
     const arrow = div("indicator");
-    marker.append(String(point.id), arrow);
+    const dot = div("marker-dot");
+    const label = Object.assign(div("marker-id"), {textContent: point.id});
+    marker.append(dot, label, arrow);
     markers.append(marker);
-    pointViews.set(point, {chip, marker, arrow});
+    const emissionButtons = emitLists.map(list => {
+      const control = button(name);
+      control.setAttribute("aria-label", name + " 방출");
+      const swatch = div("swatch");
+      swatch.setAttribute("aria-hidden", "true");
+      control.prepend(swatch);
+      control.addEventListener("click", () => emit([point]));
+      list.append(control);
+      return control;
+    });
+    pointViews.set(point, {chip, marker, arrow, emissionButtons});
   }
   syncPointControls();
 }
 
 function selectPoint(point) {
-  if (placement === "move" && point !== selected) setPlacement(null);
+  if (point !== selected) endColorEdit();
   selected = point;
   syncPointControls();
 }
@@ -205,6 +256,8 @@ function syncPointControls() {
   $("point-editor").hidden = !selected;
   $("rgb-sliders").inert = !selected;
   $("reset-color").disabled = !selected;
+  updatePreviousColor();
+  updateGuide();
   for (const point of points) updateMarker(point);
   if (!selected) {
     $("rgb-title").textContent = "방출점 색상";
@@ -227,30 +280,63 @@ function displayAngle(value) {
   $("angle-value").value = value + "°";
 }
 
-function changeColor(color) {
-  if (!selected) return;
+function updatePreviousColor() {
+  const previous = selected?.previousColor;
+  for (const id of ["previous-color", "previous-rgb"]) {
+    const control = $(id);
+    control.disabled = !previous;
+    control.classList.toggle("has-color", Boolean(previous));
+    if (previous) control.style.setProperty("--previous-color", rgb(previous));
+  }
+}
+
+function displayColor(color) {
   selected.color = color;
   updateMarker(selected);
   $("point-color").value = hex(color);
   color.forEach((value, i) => inputValues.get("rgb" + i).update(value, true));
+  updatePreviousColor();
   queueFrame();
+}
+
+function endColorEdit() { colorEdit = null; }
+
+function changeColor(color, control = null) {
+  if (!selected || color.every((value, i) => value === selected.color[i])) return;
+  if (!control || colorEdit?.control !== control || colorEdit.point !== selected) {
+    selected.previousColor = selected.color.slice();
+    colorEdit = control ? {control, point: selected} : null;
+  }
+  displayColor(color);
+}
+
+function restoreColor() {
+  if (!selected?.previousColor) return;
+  endColorEdit();
+  const previous = selected.previousColor;
+  selected.previousColor = selected.color;
+  displayColor(previous);
+}
+
+function editingPoints() { return !folded && currentTab === "points"; }
+
+function updateGuide() {
+  const tip = selected ? "빈 곳을 터치하거나 점을 끌어 위치를 옮기세요." :
+    "방출점 추가를 눌러 첫 방출점을 놓으세요.";
+  const help = placement ? "미리보기에서 새 방출점의 위치를 터치하세요." : tip;
+  $("point-guide").textContent = help;
+  $("aim-guide").textContent = placement || editingPoints() ? help : "미리보기를 터치해 방향을 지정하세요.";
 }
 
 function setPlacement(mode) {
   placement = mode;
-  $("add-point").textContent = mode === "add" ? "추가 취소" : "방출점 추가";
-  $("move-point").textContent = mode === "move" ? "이동 취소" : "위치 옮기기";
-  $("add-point").setAttribute("aria-pressed", String(mode === "add"));
-  $("move-point").setAttribute("aria-pressed", String(mode === "move"));
-  const help = mode === "add" ? "미리보기에서 새 방출점의 위치를 터치하세요." :
-               mode === "move" ? "미리보기에서 옮길 위치를 터치하세요." : "";
-  $("point-guide").textContent = help || "추가를 누르고 미리보기에서 위치를 터치하세요.";
-  $("aim-guide").textContent = help || "미리보기를 터치해 방향을 지정하세요.";
+  $("add-point").textContent = mode ? "추가 취소" : "방출점 추가";
+  $("add-point").setAttribute("aria-pressed", String(Boolean(mode)));
+  updateGuide();
   viewport.classList.toggle("placing", Boolean(mode));
 }
 
-$("add-point").onclick = () => setPlacement(placement === "add" ? null : "add");
-$("move-point").onclick = () => setPlacement(placement === "move" ? null : "move");
+$("add-point").onclick = () => setPlacement(placement ? null : "add");
 $("mode-picker").onclick = event => {
   const mode = event.target.closest("button[data-mode]")?.dataset.mode;
   if (!selected || !mode) return;
@@ -265,16 +351,19 @@ $("point-angle").oninput = event => {
 };
 $("point-color").oninput = event => {
   const value = event.target.value;
-  changeColor([1, 3, 5].map(offset => parseInt(value.slice(offset, offset + 2), 16)));
+  changeColor([1, 3, 5].map(offset => parseInt(value.slice(offset, offset + 2), 16)), event.target);
 };
+$("point-color").onchange = $("point-color").onblur = endColorEdit;
+$("previous-color").onclick = $("previous-rgb").onclick = restoreColor;
 $("reset-color").onclick = () => changeColor(defaultColor.slice());
 $("delete-point").onclick = () => {
   if (!selected) return;
   const index = points.indexOf(selected);
   smoke.deletePoint(selected);
+  for (const burst of bursts) burst.jobs = burst.jobs.filter(job => job.point !== selected);
+  endColorEdit();
   points.splice(index, 1);
   selected = points[Math.min(index, points.length - 1)] || null;
-  if (placement === "move") setPlacement(null);
   rebuildPoints();
   queueFrame();
 };
@@ -284,19 +373,27 @@ $("rgb-sliders").addEventListener("focusin", () => {
 makePoint(WIDTH / 2, HEIGHT / 2);
 
 function position(event) {
-  const bounds = stageBounds || viewport.getBoundingClientRect();
-  const x = clamp(event.clientX - bounds.left, 0, bounds.width);
-  const y = clamp(event.clientY - bounds.top, 0, bounds.height);
-  return {x: x / Math.max(1, bounds.width) * WIDTH, y: y / Math.max(1, bounds.height) * HEIGHT, screenX: x, screenY: y};
+  const bounds = scene.getBoundingClientRect();
+  const width = Math.max(1, bounds.width), height = Math.max(1, bounds.height);
+  const screenX = event.clientX - bounds.left;
+  const screenY = event.clientY - bounds.top;
+  return {x: screenX / width * WIDTH, y: screenY / height * HEIGHT, screenX, screenY, width, height};
 }
 
 function nearbyPoint(hit) {
   if (folded) return null;
-  const bounds = stageBounds;
-  const hits = points.slice().reverse();
-  if (selected) hits.unshift(selected);
-  return hits.find(point => Math.hypot(hit.screenX - point.x / WIDTH * bounds.width,
-    hit.screenY - point.y / HEIGHT * bounds.height) <= 17);
+  for (let i = points.length - 1; i >= 0; i--) {
+    const point = points[i];
+    if (Math.hypot(hit.screenX - point.x / WIDTH * hit.width,
+      hit.screenY - point.y / HEIGHT * hit.height) <= 17) return point;
+  }
+  return null;
+}
+
+function relocate(point, hit) {
+  point.x = clamp(hit.x, 0, WIDTH);
+  point.y = clamp(hit.y, 0, HEIGHT);
+  updateMarker(point);
 }
 
 function aimFollowers(hit) {
@@ -312,51 +409,61 @@ function aimFollowers(hit) {
 
 viewport.addEventListener("pointerdown", event => {
   if (event.target.closest("button") || gesture || (event.pointerType === "mouse" && event.button !== 0)) return;
-  stageBounds = viewport.getBoundingClientRect();
   const hit = position(event);
   viewport.setPointerCapture(event.pointerId);
-  gesture = {pointer: event.pointerId, start: hit, moved: false, placement};
+  gesture = {pointer: event.pointerId, start: hit, moved: false, placement, editing: editingPoints()};
   if (placement) return;
   gesture.marker = nearbyPoint(hit);
   if (gesture.marker) selectPoint(gesture.marker);
-  if (!gesture.marker) aimFollowers(hit);
+  if (!gesture.marker && !gesture.editing) aimFollowers(hit);
   gesture.point = selected;
 });
 
-viewport.addEventListener("pointermove", event => {
+function continueGesture(event) {
   if (!gesture || gesture.pointer !== event.pointerId || gesture.placement) return;
   const hit = position(event);
   const {start, point} = gesture;
   if (!gesture.moved && Math.hypot(hit.screenX - start.screenX, hit.screenY - start.screenY) < 5) return;
   gesture.moved = true;
+  if (gesture.editing && gesture.marker) {
+    relocate(gesture.marker, hit);
+    return;
+  }
   aimFollowers(hit);
   if (point?.mode !== "drag") return;
-  point.x = start.x;
-  point.y = start.y;
+  if (!gesture.editing) relocate(point, start);
   const dx = hit.x - point.x, dy = hit.y - point.y;
+  if (Math.hypot(dx, dy) < .01) return;
   point.angle = (Math.round(Math.atan2(dy, dx) * 180 / Math.PI) + 450) % 360;
   settings.speed = Math.round(clamp(Math.hypot(dx, dy) * .05, .1, 10) * 10) / 10;
   inputValues.get("speed").update(settings.speed, true);
   displayAngle(point.angle);
   updateMarker(point);
-});
+}
 
+viewport.addEventListener("pointermove", continueGesture);
 viewport.addEventListener("pointerup", event => {
   if (gesture?.pointer !== event.pointerId) return;
   const hit = position(event);
-  if (gesture.placement === "add") makePoint(hit.x, hit.y);
-  else if (gesture.placement === "move" && selected) {
-    selected.x = hit.x;
-    selected.y = hit.y;
-    updateMarker(selected);
-  } else if (!gesture.marker && !gesture.moved) aimFollowers(hit);
-  if (gesture.placement) setPlacement(null);
+  if (gesture.placement === "add") {
+    makePoint(clamp(hit.x, 0, WIDTH), clamp(hit.y, 0, HEIGHT));
+    setPlacement(null);
+  } else {
+    continueGesture(event);
+    if (!gesture.marker && !gesture.moved) {
+      if (gesture.editing && gesture.point) relocate(gesture.point, hit);
+      else aimFollowers(hit);
+    }
+  }
   gesture = null;
 });
 viewport.addEventListener("lostpointercapture", () => { gesture = null; });
 
 const tabs = [...$("tabs").querySelectorAll("[role=tab]")];
 function setTab(active) {
+  currentTab = active.getAttribute("aria-controls");
+  if (currentTab !== "points" && placement) setPlacement(null);
+  else updateGuide();
   for (const tab of tabs) {
     const chosen = active === tab;
     tab.setAttribute("aria-selected", String(chosen));
@@ -380,12 +487,24 @@ function fold(value) {
   folded = value;
   setPlacement(null);
   app.classList.toggle("folded", value);
+  fitScene();
   $("fold").setAttribute("aria-expanded", String(!value));
   $("expand").setAttribute("aria-expanded", String(!value));
   $(value ? "compact-emit" : "fold").focus({preventScroll: true});
 }
 $("fold").onclick = () => fold(true);
 $("expand").onclick = () => fold(false);
+
+for (const control of document.querySelectorAll(".emitter-toggle")) {
+  control.onclick = () => {
+    individualOpen = !individualOpen;
+    for (const toggle of document.querySelectorAll(".emitter-toggle")) {
+      toggle.textContent = individualOpen ? "개별 접기" : "개별 펼치기";
+      toggle.setAttribute("aria-expanded", String(individualOpen));
+      $(toggle.getAttribute("aria-controls")).hidden = !individualOpen;
+    }
+  };
+}
 
 const fileInputs = new Map();
 const appliedImages = new Map();
@@ -411,11 +530,12 @@ $("image-apply").onclick = () => {
     renderer.setSprite(sprite);
   } else {
     const old = appliedImages.get(slot);
-    if (old) URL.revokeObjectURL(old);
-    appliedImages.set(slot, url);
+    if (old) URL.revokeObjectURL(old.url);
+    appliedImages.set(slot, {url, width: image.naturalWidth, height: image.naturalHeight});
     $(slot).src = url;
     $(slot).hidden = false;
     if (slot === "background") scene.classList.add("has-background");
+    fitScene();
     imageDraft = null;
     $("image-preview").removeAttribute("src");
   }
@@ -433,9 +553,10 @@ function resetImage(slot, label) {
   } else {
     $(slot).hidden = true;
     $(slot).removeAttribute("src");
-    if (appliedImages.has(slot)) URL.revokeObjectURL(appliedImages.get(slot));
+    if (appliedImages.has(slot)) URL.revokeObjectURL(appliedImages.get(slot).url);
     appliedImages.delete(slot);
     if (slot === "background") scene.classList.remove("has-background");
+    fitScene();
   }
   fileInputs.get(slot).previousElementSibling.textContent = label;
   queueFrame();
@@ -498,8 +619,11 @@ function updateAudioStatus(report = {}) {
   if (report.error) status.textContent = report.error;
   else if (effects.loading) status.textContent = (currentReport.label || "효과음") +
     " 분석 중 · " + (currentReport.current || 0) + " / " + (currentReport.total || 0);
-  else if (effects.playing) status.textContent = "재생 중 · " + effects.playing.track.name +
-    (effects.playing.track.profile?.length ? "" : " · 길이 반영");
+  else if (effects.voices.size > 1) status.textContent = "재생 중 · 효과음 " + effects.voices.size + "개";
+  else if (effects.playing) {
+    const {track} = effects.playing;
+    status.textContent = "재생 중 · " + track.name + (track.profile?.length ? "" : " · 길이 반영");
+  }
   else if (effects.label) {
     status.textContent = effects.label + " · " + effects.tracks.length + "개 등록 · " +
       effects.candidates(settings).length + "개 선택 가능" + (effects.skipped ? " · " + effects.skipped + "개 제외" : "");
@@ -508,7 +632,7 @@ function updateAudioStatus(report = {}) {
 
 function refreshAudioSelection() {
   updateAudioStatus();
-  if (performance.now() >= burstUntil && !smoke.live.length) effects.prime(settings);
+  if (!bursts.length && !smoke.live.length) effects.prime(settings);
 }
 
 async function importAudio(read, label) {
@@ -571,23 +695,28 @@ for (const [id, key] of [["tint-enabled", "tint"], ["sound-enabled", "sound"], [
   };
 }
 
-function emit() {
-  if (!points.length) {
+function emit(targets = points) {
+  if (!targets.length) {
     fold(false);
     setTab($("tab-points"));
     setPlacement("add");
     return;
   }
-  const now = performance.now();
-  const audioDuration = effects.play(settings);
-  burstUntil = audioDuration ? now + audioDuration * 1000 : Math.max(burstUntil, now + settings.duration * 1000);
+  const voice = effects.play(settings);
+  const duration = voice?.track.duration || settings.duration;
+  const effective = {};
+  const jobs = targets.map(point => ({point, origin: {
+    x: point.x, y: point.y, mode: point.mode, angle: point.angle, aim: point.aim,
+  }, settings: effective, first: true}));
+  bursts.push({voice, effective, jobs, until: performance.now() + duration * 1000});
   if (stepAt === null) carry = 1;
   queueFrame();
 }
-$("emit").onclick = $("compact-emit").onclick = emit;
+$("emit").onclick = $("compact-emit").onclick = () => emit();
 $("clear").onclick = () => {
   smoke.clear();
-  burstUntil = tintAlpha = 0;
+  bursts.length = 0;
+  tintAlpha = 0;
   effects.stop();
   effects.prime(settings);
   queueFrame();
@@ -604,8 +733,7 @@ document.addEventListener("keydown", event => {
   }
 });
 
-const effective = {};
-function react(loudness, pitch, variance) {
+function react(effective, loudness, pitch, variance) {
   effective.speed = clamp(settings.speed * (1 + loudness * settings.speedGain), .1, 10);
   effective.size = clamp(settings.size * (1 + loudness * settings.sizeGain), .2, 2.5);
   effective.count = clamp(settings.count * (1 + loudness * settings.countGain), 1, 40);
@@ -626,8 +754,8 @@ function tintScene(loudness) {
     previousTintAlpha = tintAlpha;
   }
   let shift = "";
-  if (settings.shake && loudness > 0 && stageBounds) {
-    const magnitude = loudness * settings.shakeStrength * stageBounds.width / WIDTH;
+  if (settings.shake && loudness > 0 && sceneWidth) {
+    const magnitude = loudness * settings.shakeStrength * sceneWidth / WIDTH;
     const x = (2 * Math.random() - 1) * magnitude;
     const y = (2 * Math.random() - 1) * magnitude;
     shift = "translate(" + x.toFixed(1) + "px," + y.toFixed(1) + "px)";
@@ -644,24 +772,33 @@ function queueFrame() {
 
 function frame(timestamp) {
   frameId = null;
-  const [loudness, pitch, variance] = effects.levels();
-  const emitting = timestamp < burstUntil;
-  const active = emitting || smoke.live.length > 0 || tintAlpha > 0 || Boolean(effects.playing);
+  emissionJobs.length = 0;
+  let loudest = 0;
+  let surviving = 0;
+  for (const burst of bursts) {
+    if (timestamp >= burst.until || !burst.jobs.length) continue;
+    bursts[surviving++] = burst;
+    const [loudness, pitch, variance] = effects.levels(burst.voice);
+    react(burst.effective, loudness, pitch, variance);
+    loudest = Math.max(loudest, loudness);
+    for (const job of burst.jobs) emissionJobs.push(job);
+  }
+  bursts.length = surviving;
+  const active = emissionJobs.length > 0 || smoke.live.length > 0 || tintAlpha > 0 || effects.voices.size > 0;
   if (active || carry >= 1) {
     if (stepAt !== null) carry += Math.min(4, (timestamp - stepAt) * SIM_FPS / 1000);
     stepAt = timestamp;
-    react(loudness, pitch, variance);
     while (carry >= 1) {
-      smoke.step(points, effective, emitting);
+      smoke.step(emissionJobs);
       if (settings.tint) {
-        const rise = emitting ? settings.fadeIn : 0;
+        const rise = emissionJobs.length ? settings.fadeIn : 0;
         tintAlpha = clamp(tintAlpha + (rise - settings.fadeOut) / SIM_FPS, 0, 255);
       }
       carry--;
     }
   }
   renderer?.draw(smoke, settings.opacity);
-  tintScene(loudness);
+  tintScene(loudest);
   if (active) queueFrame();
   else {
     stepAt = null;
@@ -669,4 +806,5 @@ function frame(timestamp) {
     effects.prime(settings);
   }
 }
+fitScene();
 queueFrame();
