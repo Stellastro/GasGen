@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#161d21">
   <meta name="description" content="사진 위에 여러 방출점을 놓고 연기 효과를 미리 봅니다.">
   <title>가스 효과 생성기</title>
-  <link rel="stylesheet" href="./style.css?v=2">
-  <script type="module" src="./app.js?v=2"></script>
+  <link rel="stylesheet" href="./style.css?v=3">
+  <script type="module" src="./app.js?v=3"></script>
 </head>
 <body>
   <main id="app" class="workspace">
@@ -18,6 +18,7 @@
             <img id="background" alt="" class="art" hidden draggable="false">
             <canvas id="smoke" class="smoke" aria-label="연기 효과"></canvas>
             <img id="subject" alt="" class="art" hidden draggable="false">
+            <canvas id="smoke-front" class="smoke" aria-label="피사체 앞 연기 효과"></canvas>
             <div id="tint" class="tint" aria-hidden="true"></div>
             <div id="markers" class="markers" aria-hidden="true"></div>
           </div>
@@ -56,6 +57,7 @@
         <button type="button" role="tab" id="tab-images" aria-controls="images" aria-selected="false" tabindex="-1">이미지·색상</button>
         <button type="button" role="tab" id="tab-audio" aria-controls="audio" aria-selected="false" tabindex="-1">효과음</button>
       </div>
+      <label id="edit-point-row" class="select-row">편집 방출점 <select id="edit-point"></select></label>
       <section id="basic" class="tab-panel" role="tabpanel" aria-labelledby="tab-basic">
         <div id="basic-sliders" class="sliders"></div>
       </section>
@@ -70,10 +72,7 @@
         <div id="point-editor" class="point-editor">
           <div class="section-head">
             <h2 id="point-name">방출점 1</h2>
-            <div class="color-actions">
-              <button id="previous-color" class="restore-color" disabled>이전 색</button>
-              <label class="color-control">색상 <input id="point-color" type="color" value="#948715"></label>
-            </div>
+            <button id="point-color" class="color-button" type="button">색상 선택</button>
           </div>
           <div id="mode-picker" class="segments" role="group" aria-label="방출 방식">
             <button data-mode="follow" aria-pressed="true">터치 팔로우</button>
@@ -85,6 +84,10 @@
             <label for="point-angle">각도 <output id="angle-value" for="point-angle">0°</output></label>
             <input id="point-angle" type="range" min="0" max="359" step="1" value="0">
           </div>
+          <label class="select-row">연기 표시 <select id="point-layer">
+            <option value="back">피사체 뒤</option>
+            <option value="front">피사체 앞</option>
+          </select></label>
           <button id="delete-point" class="danger">삭제</button>
         </div>
       </section>
@@ -94,13 +97,18 @@
         <div class="section-head color-head">
           <h2 id="rgb-title">선택한 방출점 색상</h2>
           <div class="color-actions">
-            <button id="previous-rgb" class="restore-color" disabled>이전 색</button>
+            <button id="rgb-color" class="color-button" type="button">색상 선택</button>
             <button id="reset-color">색상 초기화</button>
           </div>
         </div>
         <div id="rgb-sliders" class="sliders"></div>
       </section>
       <section id="audio" class="tab-panel" role="tabpanel" aria-labelledby="tab-audio" hidden>
+        <label class="select-row">효과음 폴더 <select id="audio-scope">
+          <option value="shared">공용</option>
+          <option value="point">선택 방출점 전용</option>
+        </select></label>
+        <button id="use-shared-audio" type="button" hidden>공용 효과음 사용</button>
         <div class="import-controls">
           <button id="open-folder" class="secondary">효과음 폴더 열기</button>
           <button id="open-zip">ZIP 열기</button>
@@ -135,6 +143,17 @@
         <button id="image-cancel">취소</button>
         <button id="image-reselect">다시 선택</button>
         <button id="image-apply" class="primary">적용</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="color-dialog" aria-labelledby="color-title">
+    <div class="dialog-body">
+      <h2 id="color-title">방출점 색상</h2>
+      <div id="color-preview" class="color-preview"></div>
+      <div id="picker-rgb" class="sliders"></div>
+      <div class="row color-dialog-actions">
+        <button id="color-cancel" type="button">취소</button>
+        <button id="color-apply" class="primary" type="button">적용</button>
       </div>
     </div>
   </dialog>

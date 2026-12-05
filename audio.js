@@ -21,6 +21,31 @@ function metadata(file) {
   });
 }
 
+let worker;
+let decoder;
+let analyzeId = 0;
+const pending = new Map();
+
+function analysisWorker() {
+  if (worker !== undefined) return worker;
+  try {
+    worker = new Worker(new URL("./audio-worker.js", import.meta.url));
+    worker.onmessage = ({data}) => {
+      pending.get(data.id)?.(data.profile);
+      pending.delete(data.id);
+    };
+    worker.onerror = () => {
+      for (const done of pending.values()) done(null);
+      pending.clear();
+      worker.terminate();
+      worker = null;
+    };
+  } catch {
+    worker = null;
+  }
+  return worker;
+}
+
 export class Effects {
   constructor(report) {
     this.report = report;
@@ -28,31 +53,15 @@ export class Effects {
     this.ready = null;
     this.voices = new Set();
     this.importId = 0;
-    this.analyzeId = 0;
-    this.pending = new Map();
     this.level = new Float32Array(3);
-    try {
-      this.worker = new Worker(new URL("./audio-worker.js", import.meta.url));
-      this.worker.onmessage = ({data}) => {
-        const done = this.pending.get(data.id);
-        if (done) done(data.profile);
-        this.pending.delete(data.id);
-      };
-      this.worker.onerror = () => {
-        for (const done of this.pending.values()) done(null);
-        this.pending.clear();
-        this.worker.terminate();
-        this.worker = null;
-      };
-    } catch {}
   }
 
   async inspect(file) {
     const AudioContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (AudioContext && this.worker) {
+    if (AudioContext && analysisWorker()) {
       try {
-        this.decoder ||= new AudioContext(1, 1, 22050);
-        const decoded = await this.decoder.decodeAudioData(await file.arrayBuffer());
+        decoder ||= new AudioContext(1, 1, 22050);
+        const decoded = await decoder.decodeAudioData(await file.arrayBuffer());
         const channels = [];
         for (let i = 0; i < Math.min(decoded.numberOfChannels, 2); i++) {
           channels.push(decoded.getChannelData(i).slice());
@@ -67,22 +76,22 @@ export class Effects {
   }
 
   analyze(channels, sampleRate) {
-    if (!this.worker) return Promise.resolve(null);
-    const id = ++this.analyzeId;
+    if (!worker) return Promise.resolve(null);
+    const id = ++analyzeId;
     return new Promise(resolve => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
+        pending.delete(id);
         resolve(null);
       }, 25000);
-      this.pending.set(id, data => {
+      pending.set(id, data => {
         clearTimeout(timer);
         resolve(data);
       });
       try {
-        this.worker.postMessage({id, channels, sampleRate}, channels.map(channel => channel.buffer));
+        worker.postMessage({id, channels, sampleRate}, channels.map(channel => channel.buffer));
       } catch {
-        this.pending.get(id)(null);
-        this.pending.delete(id);
+        pending.get(id)(null);
+        pending.delete(id);
       }
     });
   }
@@ -158,6 +167,13 @@ export class Effects {
     for (const item of this.voices) this.release(item);
     this.voices.clear();
     this.report({});
+  }
+
+  dispose() {
+    this.importId++;
+    this.stop();
+    this.clearReady();
+    this.tracks = [];
   }
 
   clearReady() {

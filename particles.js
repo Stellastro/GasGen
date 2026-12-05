@@ -100,10 +100,11 @@ export class Particles {
     for (const job of fresh) job.first = false;
   }
 
-  pack(opacity) {
+  pack(layer) {
     let i = 0;
     for (const p of this.live) {
-      const alpha = p.life * opacity / p.maxLife;
+      if (p.point.layer !== layer) continue;
+      const alpha = p.life * p.point.values.opacity / p.maxLife;
       if (alpha < .015 || p.size <= 0) continue;
       this.data[i++] = p.x;
       this.data[i++] = p.y;
@@ -299,6 +300,7 @@ export function createRenderer(canvas, sprite, onStatus) {
   backend.setSprite(activeSprite);
   onStatus(gl ? "WebGL 2" : "Canvas 2D");
   let lost = false;
+  let previousCount = 0;
   view.addEventListener("webglcontextlost", event => {
     event.preventDefault();
     lost = true;
@@ -326,8 +328,11 @@ export function createRenderer(canvas, sprite, onStatus) {
       activeSprite = image;
       if (!lost) backend.setSprite(image);
     },
-    draw(particles, opacity) {
-      if (!lost) backend.draw(particles.data, particles.pack(opacity));
+    draw(particles, layer) {
+      if (lost) return;
+      const count = particles.pack(layer);
+      if (count || previousCount) backend.draw(particles.data, count);
+      previousCount = count;
     },
   };
 }

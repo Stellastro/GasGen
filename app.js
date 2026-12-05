@@ -1,5 +1,5 @@
-import {createRenderer, fallbackSprite, prepareSprite, Particles, WIDTH, HEIGHT, SIM_FPS} from "./particles.js?v=2";
-import {Effects} from "./audio.js?v=2";
+import {createRenderer, fallbackSprite, prepareSprite, Particles, WIDTH, HEIGHT, SIM_FPS} from "./particles.js?v=3";
+import {Effects} from "./audio.js?v=3";
 import {effectFile, folderEntries, zipEntries} from "./zip.js";
 
 const $ = id => document.getElementById(id);
@@ -9,7 +9,7 @@ const button = text => Object.assign(document.createElement("button"), {type: "b
 const rgb = color => "rgb(" + color.join(",") + ")";
 const hex = color => "#" + color.map(value => value.toString(16).padStart(2, "0")).join("");
 const defaultColor = [148, 135, 21];
-const palette = [defaultColor, [64, 157, 220], [228, 111, 92], [164, 117, 211], [73, 186, 139]];
+
 const EFFECT_SUFFIX = /\.(mp3|wav)$/i;
 
 const controls = {
@@ -44,8 +44,12 @@ const controls = {
     ["maxDuration", "최대 길이 (초)", 100, .1, 100, .1],
   ],
   rgb: ["빨강", "초록", "파랑"].map((label, i) => ["rgb" + i, label, defaultColor[i], 0, 255, 1]),
+  picker: ["빨강", "초록", "파랑"].map((label, i) => ["pick" + i, label, defaultColor[i], 0, 255, 1]),
 };
-const settings = {tint: true, sound: true, shake: false, filter: ""};
+const settings = {sound: true, shake: false, filter: ""};
+const pointSliders = [...controls.basic, ...controls.advanced];
+const defaults = Object.fromEntries(pointSliders.map(([key, , initial]) => [key, initial]));
+defaults.tint = true;
 const inputValues = new Map();
 
 function buildSlider(group, [key, text, initial, min, max, step]) {
@@ -64,24 +68,29 @@ function buildSlider(group, [key, text, initial, min, max, step]) {
   update(initial, false);
   label.append(output);
   box.append(label, input);
-  $(group + "-sliders").append(box);
+  $(group === "picker" ? "picker-rgb" : group + "-sliders").append(box);
   inputValues.set(key, {input, update});
-  if (group !== "rgb") settings[key] = initial;
-  if (group === "rgb") {
-    input.addEventListener("change", endColorEdit);
-    input.addEventListener("blur", endColorEdit);
-  }
+  if (group === "audio") settings[key] = initial;
   input.addEventListener("input", () => {
     const value = Number(input.value);
     update(value, false);
     if (group === "rgb") {
-      const color = selected?.color.slice();
-      if (!color) return;
-      color[Number(key.at(-1))] = value;
-      changeColor(color, input);
+      if (selected) {
+        const color = selected.color.slice();
+        color[Number(key.at(-1))] = value;
+        changeColor(selected, color);
+      }
       return;
     }
-    settings[key] = value;
+    if (group === "picker") {
+      if (colorDraft) {
+        colorDraft.color[Number(key.at(-1))] = value;
+        previewColor();
+      }
+      return;
+    }
+    if (group === "audio") settings[key] = value;
+    else if (selected) selected.values[key] = value;
     if (key === "minDuration" || key === "maxDuration") refreshAudioSelection();
     queueFrame();
   });
@@ -95,7 +104,7 @@ const sceneBox = $("scene-box");
 const markers = $("markers");
 const tint = $("tint");
 const smoke = new Particles();
-let renderer;
+const renderers = {};
 let sprite = fallbackSprite();
 let defaultSprite = sprite;
 let defaultSpriteLoading = true;
@@ -104,7 +113,7 @@ let stepAt = null;
 let carry = 0;
 const bursts = [];
 const emissionJobs = [];
-let tintAlpha = 0;
+const emittingPoints = new Set();
 let previousTintColor = "";
 let previousTintAlpha = -1;
 let previousShift = "";
@@ -120,14 +129,17 @@ let placement = null;
 let gesture = null;
 let currentTab = "basic";
 let individualOpen = false;
-let colorEdit = null;
+let colorDraft = null;
+const rendererLabels = {};
 
-function renderStatus(status) {
-  $("renderer-status").textContent = status;
-  queueFrame();
+for (const [layer, id] of [["back", "smoke"], ["front", "smoke-front"]]) {
+  renderers[layer] = createRenderer($(id), sprite, status => {
+    rendererLabels[layer] = status;
+    $("renderer-status").textContent = [...new Set(Object.values(rendererLabels))].join(" / ");
+    queueFrame();
+  });
 }
 
-renderer = createRenderer($("smoke"), sprite, renderStatus);
 async function loadDefaultSprite() {
   for (const path of ["./smoke.png", "./assets/smoke.png"]) {
     const image = new Image();
@@ -140,7 +152,7 @@ async function loadDefaultSprite() {
     defaultSprite = prepareSprite(image);
     if (defaultSpriteLoading) {
       sprite = defaultSprite;
-      renderer.setSprite(sprite);
+      for (const renderer of Object.values(renderers)) renderer.setSprite(sprite);
       queueFrame();
     }
     return;
@@ -165,7 +177,7 @@ function fitScene() {
   sceneBox.style.height = h + "px";
   sceneWidth = w;
   sceneHeight = h;
-  renderer.resize(w, h);
+  for (const renderer of Object.values(renderers)) renderer.resize(w, h);
   for (const point of points) updateMarker(point);
   queueFrame();
 }
@@ -174,8 +186,8 @@ new ResizeObserver(fitScene).observe(viewport);
 
 function makePoint(x, y) {
   const id = nextPoint++;
-  const color = palette[(id - 1) % palette.length].slice();
-  const point = {id, x, y, mode: "follow", angle: 0, aim: -Math.PI / 2, color, previousColor: null};
+  const color = (points.at(-1)?.color || defaultColor).slice();
+  const point = {id, x, y, mode: "follow", angle: 0, aim: -Math.PI / 2, color, values: {...defaults}, layer: "back", tintAlpha: 0, audio: null};
   points.push(point);
   selected = point;
   rebuildPoints();
@@ -213,11 +225,14 @@ function updateMarker(point) {
 function rebuildPoints() {
   markers.replaceChildren();
   $("point-list").replaceChildren();
+  const picker = $("edit-point");
+  picker.replaceChildren();
   const emitLists = [$("emitter-list"), $("compact-emitter-list")];
   for (const list of emitLists) list.replaceChildren();
   pointViews.clear();
   for (const point of points) {
     const name = "방출점 " + point.id;
+    picker.append(new Option(name, point.id));
     const chip = button(name);
     chip.className = "point-select";
     const swatch = Object.assign(document.createElement("span"), {className: "swatch"});
@@ -247,7 +262,6 @@ function rebuildPoints() {
 }
 
 function selectPoint(point) {
-  if (point !== selected) endColorEdit();
   selected = point;
   syncPointControls();
 }
@@ -256,7 +270,13 @@ function syncPointControls() {
   $("point-editor").hidden = !selected;
   $("rgb-sliders").inert = !selected;
   $("reset-color").disabled = !selected;
-  updatePreviousColor();
+  $("rgb-color").disabled = !selected;
+  $("basic-sliders").inert = $("advanced").inert = !selected;
+  $("edit-point").disabled = !selected;
+  $("edit-point").value = selected?.id ?? "";
+  $("audio-scope").options[1].disabled = !selected;
+  if (!selected) $("audio-scope").value = "shared";
+  updateAudioStatus();
   updateGuide();
   for (const point of points) updateMarker(point);
   if (!selected) {
@@ -265,7 +285,10 @@ function syncPointControls() {
   }
   $("point-name").textContent = "방출점 " + selected.id;
   $("rgb-title").textContent = "방출점 " + selected.id + " 색상";
-  $("point-color").value = hex(selected.color);
+  $("point-layer").value = selected.layer;
+  $("tint-enabled").checked = selected.values.tint;
+  for (const [key] of pointSliders) inputValues.get(key).update(selected.values[key], true);
+  showSelectedColor();
   selected.color.forEach((value, i) => inputValues.get("rgb" + i).update(value, true));
   for (const mode of $("mode-picker").querySelectorAll("button")) {
     mode.setAttribute("aria-pressed", String(mode.dataset.mode === selected.mode));
@@ -280,44 +303,34 @@ function displayAngle(value) {
   $("angle-value").value = value + "°";
 }
 
-function updatePreviousColor() {
-  const previous = selected?.previousColor;
-  for (const id of ["previous-color", "previous-rgb"]) {
-    const control = $(id);
-    control.disabled = !previous;
-    control.classList.toggle("has-color", Boolean(previous));
-    if (previous) control.style.setProperty("--previous-color", rgb(previous));
+function showSelectedColor() {
+  for (const id of ["point-color", "rgb-color"]) {
+    $(id).style.setProperty("--picker-color", hex(selected.color));
   }
 }
 
-function displayColor(color) {
-  selected.color = color;
-  updateMarker(selected);
-  $("point-color").value = hex(color);
-  color.forEach((value, i) => inputValues.get("rgb" + i).update(value, true));
-  updatePreviousColor();
+function changeColor(point, color) {
+  point.color = color;
+  updateMarker(point);
+  if (point === selected) {
+    showSelectedColor();
+    color.forEach((value, i) => inputValues.get("rgb" + i).update(value, true));
+  }
   queueFrame();
 }
 
-function endColorEdit() { colorEdit = null; }
-
-function changeColor(color, control = null) {
-  if (!selected || color.every((value, i) => value === selected.color[i])) return;
-  if (!control || colorEdit?.control !== control || colorEdit.point !== selected) {
-    selected.previousColor = selected.color.slice();
-    colorEdit = control ? {control, point: selected} : null;
-  }
-  displayColor(color);
+function previewColor() {
+  $("color-preview").style.backgroundColor = hex(colorDraft.color);
 }
 
-function restoreColor() {
-  if (!selected?.previousColor) return;
-  endColorEdit();
-  const previous = selected.previousColor;
-  selected.previousColor = selected.color;
-  displayColor(previous);
+function openColor() {
+  if (!selected) return;
+  colorDraft = {point: selected, color: selected.color.slice()};
+  $("color-title").textContent = "방출점 " + selected.id + " 색상";
+  colorDraft.color.forEach((value, i) => inputValues.get("pick" + i).update(value, true));
+  previewColor();
+  $("color-dialog").showModal();
 }
-
 function editingPoints() { return !folded && currentTab === "points"; }
 
 function updateGuide() {
@@ -349,19 +362,32 @@ $("point-angle").oninput = event => {
   displayAngle(selected.angle);
   updateMarker(selected);
 };
-$("point-color").oninput = event => {
-  const value = event.target.value;
-  changeColor([1, 3, 5].map(offset => parseInt(value.slice(offset, offset + 2), 16)), event.target);
+$("point-color").onclick = $("rgb-color").onclick = openColor;
+$("color-cancel").onclick = () => $("color-dialog").close();
+$("color-apply").onclick = () => {
+  if (colorDraft) changeColor(colorDraft.point, colorDraft.color);
+  $("color-dialog").close();
 };
-$("point-color").onchange = $("point-color").onblur = endColorEdit;
-$("previous-color").onclick = $("previous-rgb").onclick = restoreColor;
-$("reset-color").onclick = () => changeColor(defaultColor.slice());
+$("color-dialog").onclose = () => { colorDraft = null; };
+$("reset-color").onclick = () => { if (selected) changeColor(selected, defaultColor.slice()); };
+$("edit-point").onchange = event => selectPoint(points.find(point => point.id === Number(event.target.value)));
+$("point-layer").onchange = event => {
+  if (selected) selected.layer = event.target.value;
+  queueFrame();
+};
+$("tint-enabled").onchange = event => {
+  if (selected) {
+    selected.values.tint = event.target.checked;
+    if (!selected.values.tint) selected.tintAlpha = 0;
+  }
+  queueFrame();
+};
 $("delete-point").onclick = () => {
   if (!selected) return;
   const index = points.indexOf(selected);
   smoke.deletePoint(selected);
-  for (const burst of bursts) burst.jobs = burst.jobs.filter(job => job.point !== selected);
-  endColorEdit();
+  for (let i = bursts.length - 1; i >= 0; i--) if (bursts[i].job.point === selected) bursts.splice(i, 1);
+  selected.audio?.dispose();
   points.splice(index, 1);
   selected = points[Math.min(index, points.length - 1)] || null;
   rebuildPoints();
@@ -370,7 +396,6 @@ $("delete-point").onclick = () => {
 $("rgb-sliders").addEventListener("focusin", () => {
   if (!selected) $("tab-points").focus();
 });
-makePoint(WIDTH / 2, HEIGHT / 2);
 
 function position(event) {
   const bounds = scene.getBoundingClientRect();
@@ -435,8 +460,8 @@ function continueGesture(event) {
   const dx = hit.x - point.x, dy = hit.y - point.y;
   if (Math.hypot(dx, dy) < .01) return;
   point.angle = (Math.round(Math.atan2(dy, dx) * 180 / Math.PI) + 450) % 360;
-  settings.speed = Math.round(clamp(Math.hypot(dx, dy) * .05, .1, 10) * 10) / 10;
-  inputValues.get("speed").update(settings.speed, true);
+  point.values.speed = Math.round(clamp(Math.hypot(dx, dy) * .05, .1, 10) * 10) / 10;
+  if (point === selected) inputValues.get("speed").update(point.values.speed, true);
   displayAngle(point.angle);
   updateMarker(point);
 }
@@ -527,7 +552,7 @@ $("image-apply").onclick = () => {
   if (slot === "sprite") {
     defaultSpriteLoading = false;
     sprite = prepareSprite(image);
-    renderer.setSprite(sprite);
+    for (const renderer of Object.values(renderers)) renderer.setSprite(sprite);
   } else {
     const old = appliedImages.get(slot);
     if (old) URL.revokeObjectURL(old.url);
@@ -549,7 +574,7 @@ function resetImage(slot, label) {
   if (slot === "sprite") {
     defaultSpriteLoading = true;
     sprite = defaultSprite;
-    renderer.setSprite(sprite);
+    for (const renderer of Object.values(renderers)) renderer.setSprite(sprite);
   } else {
     $(slot).hidden = true;
     $(slot).removeAttribute("src");
@@ -594,7 +619,7 @@ for (const [slot, label] of [["sprite", "입자 이미지"], ["background", "배
       $("image-title").textContent = label + " 미리보기";
       $("image-filename").textContent = file.name;
       $("image-preview").src = url;
-      if (!imageDialog.open) imageDialog.showModal();
+      if (!imageDialog.open && !$("color-dialog").open) imageDialog.showModal();
     } catch {
       URL.revokeObjectURL(url);
       $("image-note").textContent = "이미지를 열 수 없습니다.";
@@ -602,77 +627,121 @@ for (const [slot, label] of [["sprite", "입자 이미지"], ["background", "배
   };
 }
 
-let importing = 0;
-let currentReport = {};
-const effects = new Effects(updateAudioStatus);
+const sharedAudio = newAudioLibrary();
+const importTargets = new Map();
+
+function newAudioLibrary() {
+  const library = new Effects(report => {
+    library.progress = report;
+    updateAudioStatus();
+  });
+  return library;
+}
+
+function audioTarget() {
+  return $("audio-scope").value === "point" ? selected : null;
+}
+
+function audioLibraries() {
+  return [sharedAudio, ...points.flatMap(point => point.audio ? [point.audio] : [])];
+}
 
 function updateAudioStatus(report = {}) {
-  if (report.total !== undefined) currentReport = report;
-  else if (!effects.loading) currentReport = {};
+  const target = audioTarget();
+  const library = target ? target.audio : sharedAudio;
+  const loading = library?.loading;
+  const current = library?.progress || {};
   const status = $("audio-status");
   const progress = $("audio-progress");
-  progress.hidden = !effects.loading || !currentReport.total;
+  $("use-shared-audio").hidden = !target?.audio;
+  progress.hidden = !loading || !current.total;
   if (!progress.hidden) {
-    progress.max = currentReport.total;
-    progress.value = currentReport.current;
+    progress.max = current.total;
+    progress.value = current.current;
   }
-  if (report.error) status.textContent = report.error;
-  else if (effects.loading) status.textContent = (currentReport.label || "효과음") +
-    " 분석 중 · " + (currentReport.current || 0) + " / " + (currentReport.total || 0);
-  else if (effects.voices.size > 1) status.textContent = "재생 중 · 효과음 " + effects.voices.size + "개";
-  else if (effects.playing) {
-    const {track} = effects.playing;
-    status.textContent = "재생 중 · " + track.name + (track.profile?.length ? "" : " · 길이 반영");
-  }
-  else if (effects.label) {
-    status.textContent = effects.label + " · " + effects.tracks.length + "개 등록 · " +
-      effects.candidates(settings).length + "개 선택 가능" + (effects.skipped ? " · " + effects.skipped + "개 제외" : "");
-  } else status.textContent = "효과음 폴더를 선택하세요.";
+  const active = audioLibraries().reduce((sum, item) => sum + item.voices.size, 0);
+  if (report.error || current.error) status.textContent = report.error || current.error;
+  else if (loading) status.textContent = (current.label || "효과음") +
+    " 분석 중 · " + (current.current || 0) + " / " + (current.total || 0);
+  else if (active) status.textContent = "재생 중 · 효과음 " + active + "개";
+  else if (library?.label) {
+    status.textContent = library.label + " · " + library.tracks.length + "개 등록 · " +
+      library.candidates(settings).length + "개 선택 가능" + (library.skipped ? " · " + library.skipped + "개 제외" : "");
+  } else if (target) status.textContent = "방출점 " + target.id + "은 공용 효과음을 사용 중입니다.";
+  else status.textContent = "공용 효과음 폴더를 선택하세요.";
 }
 
 function refreshAudioSelection() {
   updateAudioStatus();
-  if (!bursts.length && !smoke.live.length) effects.prime(settings);
-}
-
-async function importAudio(read, label) {
-  const token = ++importing;
-  try {
-    const entries = await read();
-    if (token !== importing) return;
-    await effects.load(entries, label);
-    if (token === importing) refreshAudioSelection();
-  } catch (error) {
-    if (token === importing) updateAudioStatus({error: error.message || "효과음을 읽을 수 없습니다."});
+  if (!bursts.length && !smoke.live.length) {
+    for (const library of audioLibraries()) library.prime(settings);
   }
 }
 
+const importVersions = new WeakMap();
+async function importAudio(read, label, target) {
+  if (target && !points.includes(target)) return;
+  const owner = target || sharedAudio;
+  const token = (importVersions.get(owner) || 0) + 1;
+  importVersions.set(owner, token);
+  try {
+    const entries = await read();
+    if (importVersions.get(owner) !== token || (target && !points.includes(target))) return;
+    const library = target ? (target.audio ||= newAudioLibrary()) : sharedAudio;
+    await library.load(entries, label);
+    if (importVersions.get(owner) === token) refreshAudioSelection();
+  } catch (error) {
+    if (importVersions.get(owner) === token && target === audioTarget()) {
+      updateAudioStatus({error: error.message || "효과음을 읽을 수 없습니다."});
+    }
+  }
+}
+
+function chooseAudioFile(id, target = audioTarget()) {
+  importTargets.set(id, target);
+  $(id).click();
+}
+
+$("audio-scope").onchange = updateAudioStatus;
+$("use-shared-audio").onclick = () => {
+  const target = audioTarget();
+  if (!target?.audio) return;
+  importVersions.set(target, (importVersions.get(target) || 0) + 1);
+  target.audio.dispose();
+  target.audio = null;
+  refreshAudioSelection();
+};
 $("open-folder").onclick = async () => {
+  const target = audioTarget();
   if (typeof window.showDirectoryPicker !== "function") {
-    if ("webkitdirectory" in $("directory-input")) $("directory-input").click();
+    if ("webkitdirectory" in $("directory-input")) chooseAudioFile("directory-input", target);
     else updateAudioStatus({error: "이 브라우저에서는 ZIP 열기를 사용해 주세요."});
     return;
   }
   try {
     const folder = await window.showDirectoryPicker({mode: "read", id: "smoke-effects"});
-    await importAudio(() => folderEntries(folder), folder.name);
+    await importAudio(() => folderEntries(folder), folder.name, target);
   } catch (error) {
     if (error.name !== "AbortError") updateAudioStatus({error: "폴더를 열 수 없습니다. ZIP 열기 또는 파일 선택을 사용해 주세요."});
   }
 };
-$("open-zip").onclick = () => $("zip-input").click();
-$("open-files").onclick = () => $("audio-input").click();
+$("open-zip").onclick = () => chooseAudioFile("zip-input");
+$("open-files").onclick = () => chooseAudioFile("audio-input");
 $("zip-input").onchange = event => {
   const archive = event.target.files[0];
   event.target.value = "";
-  if (archive) importAudio(() => zipEntries(archive), archive.name);
+  const target = importTargets.has("zip-input") ? importTargets.get("zip-input") : audioTarget();
+  importTargets.delete("zip-input");
+  if (archive) importAudio(() => zipEntries(archive), archive.name, target);
 };
 for (const id of ["directory-input", "audio-input"]) {
   $(id).onchange = event => {
     const files = Array.from(event.target.files);
     event.target.value = "";
+    const target = importTargets.has(id) ? importTargets.get(id) : audioTarget();
+    importTargets.delete(id);
     if (files.length) importAudio(() => files.filter(file => EFFECT_SUFFIX.test(file.name)).map(effectFile),
-      files[0].webkitRelativePath.split("/")[0] || "선택한 효과음");
+      files[0].webkitRelativePath.split("/")[0] || "선택한 효과음", target);
   };
 }
 $("audio-filters").onclick = event => {
@@ -682,15 +751,18 @@ $("audio-filters").onclick = event => {
   for (const control of $("audio-filters").children) control.setAttribute("aria-pressed", String(control === selected));
   refreshAudioSelection();
 };
-for (const [id, key] of [["tint-enabled", "tint"], ["sound-enabled", "sound"], ["shake-enabled", "shake"]]) {
+function stopAudio() {
+  for (const library of audioLibraries()) {
+    library.stop();
+    library.clearReady();
+  }
+}
+
+for (const [id, key] of [["sound-enabled", "sound"], ["shake-enabled", "shake"]]) {
   $(id).onchange = event => {
     settings[key] = event.target.checked;
-    if (key === "sound" && !settings.sound) {
-      effects.stop();
-      effects.clearReady();
-    }
+    if (key === "sound" && !settings.sound) stopAudio();
     if (key === "sound") refreshAudioSelection();
-    if (key === "tint" && !settings.tint) tintAlpha = 0;
     queueFrame();
   };
 }
@@ -702,13 +774,18 @@ function emit(targets = points) {
     setPlacement("add");
     return;
   }
-  const voice = effects.play(settings);
-  const duration = voice?.track.duration || settings.duration;
-  const effective = {};
-  const jobs = targets.map(point => ({point, origin: {
-    x: point.x, y: point.y, mode: point.mode, angle: point.angle, aim: point.aim,
-  }, settings: effective, first: true}));
-  bursts.push({voice, effective, jobs, until: performance.now() + duration * 1000});
+  const voices = new Map();
+  const start = performance.now();
+  for (const point of targets) {
+    const library = point.audio?.tracks.length ? point.audio : sharedAudio;
+    if (!voices.has(library)) voices.set(library, library.play(settings));
+    const voice = voices.get(library);
+    const duration = voice?.track.duration || point.values.duration;
+    const job = {point, origin: {
+      x: point.x, y: point.y, mode: point.mode, angle: point.angle, aim: point.aim,
+    }, settings: {}, first: true};
+    bursts.push({library, voice, job, until: start + duration * 1000});
+  }
   if (stepAt === null) carry = 1;
   queueFrame();
 }
@@ -716,42 +793,53 @@ $("emit").onclick = $("compact-emit").onclick = () => emit();
 $("clear").onclick = () => {
   smoke.clear();
   bursts.length = 0;
-  tintAlpha = 0;
-  effects.stop();
-  effects.prime(settings);
+  for (const point of points) point.tintAlpha = 0;
+  stopAudio();
+  refreshAudioSelection();
   queueFrame();
 };
 
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && !imageDialog.open) {
+  if (event.key === "Escape" && !imageDialog.open && !$("color-dialog").open) {
     if (folded) fold(false);
     else if (placement) setPlacement(null);
   }
-  if (event.code === "Space" && !imageDialog.open && !event.target.closest("button,input,select,textarea")) {
+  if (event.code === "Space" && !imageDialog.open && !$("color-dialog").open && !event.target.closest("button,input,select,textarea")) {
     event.preventDefault();
     if (!event.repeat) emit();
   }
 });
 
-function react(effective, loudness, pitch, variance) {
-  effective.speed = clamp(settings.speed * (1 + loudness * settings.speedGain), .1, 10);
-  effective.size = clamp(settings.size * (1 + loudness * settings.sizeGain), .2, 2.5);
-  effective.count = clamp(settings.count * (1 + loudness * settings.countGain), 1, 40);
-  effective.spreadRadians = clamp(settings.spread * Math.max(.5, 1 - pitch * settings.spreadGain), 5, 120) * Math.PI / 180;
-  effective.randomness = clamp(settings.randomness + variance * settings.jitterGain, 0, 5);
-  for (const key of ["life", "speedVar", "lifeVar", "sizeVar", "growth", "buoyancy", "spin"]) effective[key] = settings[key];
+function react(effective, values, loudness, pitch, variance) {
+  effective.speed = clamp(values.speed * (1 + loudness * settings.speedGain), .1, 10);
+  effective.size = clamp(values.size * (1 + loudness * settings.sizeGain), .2, 2.5);
+  effective.count = clamp(values.count * (1 + loudness * settings.countGain), 1, 40);
+  effective.spreadRadians = clamp(values.spread * Math.max(.5, 1 - pitch * settings.spreadGain), 5, 120) * Math.PI / 180;
+  effective.randomness = clamp(values.randomness + variance * settings.jitterGain, 0, 5);
+  for (const key of ["life", "speedVar", "lifeVar", "sizeVar", "growth", "buoyancy", "spin"]) effective[key] = values[key];
 }
 
 function tintScene(loudness) {
-  const c = selected?.color || defaultColor;
-  const value = rgb(c.map(channel => Math.round(channel + .35 * (255 - channel))));
-  if (value !== previousTintColor) {
-    tint.style.backgroundColor = value;
-    previousTintColor = value;
+  let alpha = 0, r = 0, g = 0, b = 0;
+  for (const point of points) {
+    const a = point.tintAlpha / 255;
+    if (!a) continue;
+    const c = point.color;
+    r = r * (1 - a) + (c[0] + .35 * (255 - c[0])) * a;
+    g = g * (1 - a) + (c[1] + .35 * (255 - c[1])) * a;
+    b = b * (1 - a) + (c[2] + .35 * (255 - c[2])) * a;
+    alpha = alpha * (1 - a) + a;
   }
-  if (tintAlpha !== previousTintAlpha) {
-    tint.style.opacity = String(tintAlpha / 255);
-    previousTintAlpha = tintAlpha;
+  if (alpha) {
+    const value = rgb([r, g, b].map(channel => Math.round(channel / alpha)));
+    if (value !== previousTintColor) {
+      tint.style.backgroundColor = value;
+      previousTintColor = value;
+    }
+  }
+  if (alpha !== previousTintAlpha) {
+    tint.style.opacity = String(alpha);
+    previousTintAlpha = alpha;
   }
   let shift = "";
   if (settings.shake && loudness > 0 && sceneWidth) {
@@ -773,38 +861,43 @@ function queueFrame() {
 function frame(timestamp) {
   frameId = null;
   emissionJobs.length = 0;
+  emittingPoints.clear();
   let loudest = 0;
   let surviving = 0;
   for (const burst of bursts) {
-    if (timestamp >= burst.until || !burst.jobs.length) continue;
+    if (timestamp >= burst.until) continue;
     bursts[surviving++] = burst;
-    const [loudness, pitch, variance] = effects.levels(burst.voice);
-    react(burst.effective, loudness, pitch, variance);
+    const [loudness, pitch, variance] = burst.library.levels(burst.voice);
     loudest = Math.max(loudest, loudness);
-    for (const job of burst.jobs) emissionJobs.push(job);
+    const {job} = burst;
+    react(job.settings, job.point.values, loudness, pitch, variance);
+    emittingPoints.add(job.point);
+    emissionJobs.push(job);
   }
   bursts.length = surviving;
-  const active = emissionJobs.length > 0 || smoke.live.length > 0 || tintAlpha > 0 || effects.voices.size > 0;
+  const active = emissionJobs.length > 0 || smoke.live.length > 0 || points.some(point => point.tintAlpha > 0);
   if (active || carry >= 1) {
     if (stepAt !== null) carry += Math.min(4, (timestamp - stepAt) * SIM_FPS / 1000);
     stepAt = timestamp;
     while (carry >= 1) {
       smoke.step(emissionJobs);
-      if (settings.tint) {
-        const rise = emissionJobs.length ? settings.fadeIn : 0;
-        tintAlpha = clamp(tintAlpha + (rise - settings.fadeOut) / SIM_FPS, 0, 255);
+      for (const point of points) {
+        if (!point.values.tint) continue;
+        const rise = emittingPoints.has(point) ? point.values.fadeIn : 0;
+        point.tintAlpha = clamp(point.tintAlpha + (rise - point.values.fadeOut) / SIM_FPS, 0, 255);
       }
       carry--;
     }
   }
-  renderer?.draw(smoke, settings.opacity);
+  for (const [layer, renderer] of Object.entries(renderers)) renderer.draw(smoke, layer);
   tintScene(loudest);
   if (active) queueFrame();
   else {
     stepAt = null;
     carry = 0;
-    effects.prime(settings);
+    for (const library of audioLibraries()) library.prime(settings);
   }
 }
+makePoint(WIDTH / 2, HEIGHT / 2);
 fitScene();
 queueFrame();

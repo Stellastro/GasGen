@@ -131,19 +131,34 @@ h2 { font-size: 1rem; margin: 0; }
 .point-select { display: inline-flex; align-items: center; gap: .42rem; font-size: .875rem; }
 .swatch { width: .7rem; height: .7rem; flex: 0 0 auto; border-radius: 50%; background: var(--point-color); outline: 1px solid #b3bfbb; }
 .point-editor { display: grid; gap: .45rem; border: 1px solid var(--line); padding: .55rem; border-radius: .8rem; }
-.section-head, .color-control { display: flex; align-items: center; justify-content: space-between; gap: .45rem; }
-.color-control { font-size: .875rem; }
-.color-actions { display: flex; align-items: center; gap: .35rem; }
-.restore-color { display: inline-flex; align-items: center; gap: .35rem; font-size: .875rem; }
-.restore-color.has-color::before {
+.section-head, .select-row { display: flex; align-items: center; justify-content: space-between; gap: .45rem; }
+.color-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.select-row { font-size: .875rem; margin: .42rem 0; }
+.select-row select {
+  min-width: 0;
+  min-height: 42px;
+  padding: .35rem .48rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+}
+#edit-point-row { flex: 0 0 auto; }
+#audio .select-row { margin-top: 0; }
+#use-shared-audio { margin-bottom: .4rem; }
+.color-button { display: inline-flex; align-items: center; gap: .35rem; }
+.color-button::before {
   content: "";
-  width: .65rem;
-  height: .65rem;
+  width: .8rem;
+  height: .8rem;
+  flex: 0 0 auto;
   border-radius: 50%;
-  background: var(--previous-color);
+  background: var(--picker-color, transparent);
   outline: 1px solid #b3bfbb;
 }
-.color-control input { width: 44px; height: 44px; background: transparent; border: 1px solid var(--line); border-radius: .55rem; padding: .16rem .23rem; }
+.color-preview { margin: .55rem 0; border: 1px solid var(--line); border-radius: .6rem; min-height: 3.2rem; }
+.color-dialog-actions { margin-top: .65rem; }
 .segments, .row, .toggles, .import-controls { display: flex; gap: .35rem; }
 .segments > *, .row > *, .toggles > * { flex: 1 1 0; min-width: 0; }
 .segments button { padding-inline: .38rem; font-size: .875rem; }
